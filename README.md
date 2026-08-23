@@ -242,5 +242,4 @@ reales, tené en cuenta:
 
 ## Licencia
 
-_Agregá acá la licencia que prefieras para el repositorio (ej. MIT) o
-quitá esta sección si el proyecto es de uso personal/privado._
+Este proyecto se distribuye bajo la Licencia MIT.
