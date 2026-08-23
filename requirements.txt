@@ -1,0 +1,8 @@
+customtkinter
+numpy
+pandas
+scipy
+matplotlib
+yfinance
+arch
+openpyxl

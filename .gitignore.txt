@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+Reportes_cuantitativos/*
+!Reportes_cuantitativos/.gitkeep
