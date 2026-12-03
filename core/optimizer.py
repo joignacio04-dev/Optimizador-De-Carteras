@@ -39,6 +39,9 @@ CORRELACION_ESTRES_RF_RF = 0.75      # Bono manual  <->  Bono manual (mismo ries
 #    Con una fecha fija, la ventana de estimación crece cada año que pasa y desplaza
 #    silenciosamente el régimen estadístico (mezcla más y más historia vieja con el tiempo).
 LOOKBACK_YEARS = 5
+# Límite de persistencia del GARCH (alpha + beta). Por encima, la varianza incondicional
+# omega/(1-alpha-beta) se vuelve inestable y se usa la varianza muestral.
+LIMITE_PERSISTENCIA_GARCH = 0.99
 
 # 5. Tickers denominados en pesos argentinos (BYMA) que requieren conversión a USD antes
 #    de estimar CAPM/GARCH/correlaciones junto a activos dolarizados (SPY, ADRs).
@@ -183,7 +186,7 @@ def calcular_modelos_predictivos(retornos_activos, retornos_mercado, tickers, ti
                 alpha = res.params.get('alpha[1]', 0)
                 beta_g = res.params.get('beta[1]', 0)
 
-                if (alpha + beta_g) < 1 and omega > 0:
+                if (alpha + beta_g) < LIMITE_PERSISTENCIA_GARCH and omega > 0:
                     var_incondicional = omega / (1 - alpha - beta_g)
                 else:
                     var_incondicional = returns_100[ticker].var()
