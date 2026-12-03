@@ -1,245 +1,145 @@
-# Quant Risk Engine — Optimizador de Carteras
+# Optimizador Cuantitativo de Carteras
 
-Aplicación de escritorio en Python para construir y analizar carteras de
-inversión combinando **CAPM**, **GARCH(1,1)** y **simulación de Monte Carlo**
-para estimar retorno esperado, riesgo y métricas de cola (VaR/CVaR), con
-optimización vía **SLSQP** (frontera eficiente de Markowitz).
+Aplicación en Python para construir y analizar carteras de inversión.
 
-> ⚠️ **Disclaimer**: este es un proyecto educativo desarrollado como parte de
-> una formación en Ciencias Actuariales. No constituye asesoramiento
-> financiero ni una recomendación de inversión. Ver la sección
-> [Limitaciones y supuestos](#limitaciones-y-supuestos-conocidos) antes de
-> usarlo con capital real.
+- **Estimación:** retorno esperado con CAPM y volatilidad con GARCH(1,1) para cada activo.
+- **Optimización:** frontera eficiente de Markowitz con programación no lineal (SLSQP), en tres perfiles (Conservadora, Balanceada, Agresiva) y con límites de concentración por activo (por defecto, entre 2% y 35%).
+- **Riesgo:** simulación de Monte Carlo (10.000 escenarios, movimiento browniano geométrico correlacionado mediante descomposición de Cholesky) para estimar VaR y CVaR.
 
----
+> Proyecto educativo. No constituye asesoramiento financiero.
 
-## Índice
-
-- [¿Qué hace esta herramienta?](#qué-hace-esta-herramienta)
-- [Características principales](#características-principales)
-- [Estructura del proyecto](#estructura-del-proyecto)
-- [Instalación](#instalación)
-- [Uso rápido](#uso-rápido)
-- [Metodología (resumen)](#metodología-resumen)
-- [Renta fija manual y Modo Estrés](#renta-fija-manual-y-modo-estrés)
-- [Limitaciones y supuestos conocidos](#limitaciones-y-supuestos-conocidos)
-- [Posibles mejoras](#posibles-mejoras)
-- [Licencia](#licencia)
-
----
-
-## ¿Qué hace esta herramienta?
-
-A partir de una lista de tickers, un capital y un horizonte de inversión, la
-app:
-
-1. Descarga precios históricos (Yahoo Finance) y los convierte en
-   retornos logarítmicos.
-2. Estima el **retorno esperado** de cada activo con CAPM y su
-   **volatilidad** con un modelo **GARCH(1,1)** de innovaciones t-Student.
-3. Arma la **matriz de covarianzas** de la cartera, incluyendo instrumentos
-   de renta fija sin precio de mercado descargable (bonos, FCIs) mediante
-   parámetros configurables por el usuario.
-4. Optimiza la asignación de capital con `scipy.optimize` (SLSQP), en tres
-   modos distintos (ver abajo).
-5. Corre una **simulación de Monte Carlo** (Movimiento Browniano Geométrico
-   correlacionado vía descomposición de Cholesky) para estimar VaR y CVaR al
-   horizonte elegido.
-6. Muestra un informe completo (Sharpe, Sortino, Max Drawdown, Beta,
-   descomposición de riesgo por activo) y permite exportarlo a Excel + PNG.
-
-## Características principales
-
-- **Tres modos de análisis:**
-  - **A — Carteras Base**: genera automáticamente tres carteras (Conservadora,
-    Balanceada, Agresiva) sobre la frontera eficiente.
-  - **B — Pesos Manuales**: el usuario define los pesos y la app calcula
-    todas las métricas de riesgo sobre esa cartera.
-  - **C — Retorno Objetivo**: encuentra la cartera de mínima varianza que
-    alcanza un retorno esperado dado, dentro de una tolerancia.
-- **Ajuste por riesgo país** para tickers argentinos (ADRs y acciones
-  locales).
-- **Conversión automática a USD** de tickers denominados en pesos (sufijo
-  `.BA`), usando el tipo de cambio USD/ARS para no mezclar riesgo cambiario
-  con riesgo accionario.
-- **Renta fija manual configurable**: instrumentos sin precio descargable
-  (bonos, FCIs) con retorno esperado y volatilidad editables desde la
-  interfaz, en vez de valores fijos en el código.
-- **Modo Estrés**: recalcula el riesgo de la cartera asumiendo una
-  volatilidad y correlaciones más altas para la renta fija manual, para ver
-  cuánto cambia el perfil de riesgo si ese supuesto resulta optimista.
-- **Límites de concentración** (por número de activos) y límites manuales
-  por ticker, para evitar carteras degeneradas concentradas en 1-2 activos.
-- **Exportación** a `.xlsx` (3 hojas: visión macro, descomposición por
-  activo, matriz de correlación) y `.png` (gráfico de asignación + panel de
-  KPIs).
-
-## Estructura del proyecto
+## Estructura
 
 ```
-QuantOptimizer/
-├── app.py                     # Interfaz gráfica (CustomTkinter)
-├── core/
-│   ├── __init__.py
-│   └── optimizer.py           # Motor cuantitativo: CAPM, GARCH, optimización, Monte Carlo
-├── requirements.txt           # Dependencias del proyecto
-└── Reportes_cuantitativos/    # Se crea automáticamente al exportar un informe
+app.py              Interfaz de la aplicación
+core/optimizer.py   Motor: estimación, optimización y simulación
+backtest.py         Validación out-of-sample y walk-forward
+diagnostico.py      Desglose por activo de volatilidad y retorno esperado
 ```
 
-- **`app.py`**: capa de presentación. No contiene lógica financiera —
-  recolecta inputs del usuario, valida el formulario, dispara el análisis en
-  un hilo secundario (para no congelar la ventana) y renderiza los
-  resultados (texto, gráfico de torta, diálogo de configuración de renta
-  fija).
-- **`core/optimizer.py`**: toda la lógica cuantitativa. Se puede usar de
-  forma independiente de la interfaz (por ejemplo, desde un notebook o un
-  script) importando `core.optimizer`.
+## Validación del modelo y corrección de una falla
 
-## Instalación
+Este proyecto se había dado por terminado, pero faltaba responder una pregunta: **¿qué tan bien predice el modelo lo que pasa después?** Para responderla se agregó un backtest. Este apartado documenta qué se hizo, qué falla apareció y cómo se corrigió.
 
-**Requisitos:** Python 3.10+ recomendado.
+### Metodología
 
-1. Cloná el repositorio:
+1. Se estima todo el modelo (CAPM, GARCH, covarianzas y pesos óptimos) **solo con datos anteriores a una fecha de corte**.
+2. Se mide cómo le fue a esas carteras en el período posterior, que el modelo no vio: retorno, volatilidad, Sharpe y drawdown realizados, comparados con una cartera equiponderada y con el S&P 500.
+3. Se compara **lo que el modelo predijo contra lo que ocurrió**.
+4. Se evalúa el VaR diario del 95% con el **test de Kupiec**: si el VaR es correcto, la pérdida real debería superarlo cerca del 5% de los días. El test (razón de verosimilitud, chi-cuadrado con 1 grado de libertad) indica si la tasa observada de excesos es compatible con ese 5%.
+5. Se repite con **tres fechas de corte** (2021, 2023 y 2024) y con un **walk-forward** que re-optimiza cada trimestre con una ventana móvil de 3 años.
 
-   ```bash
-   git clone https://github.com/<tu-usuario>/<tu-repo>.git
-   cd <tu-repo>
-   ```
+Universo: 7 ETFs (SPY, EEM, GLD, XLV, XLF, XLE, QQQ), con 10 años de datos de Yahoo Finance.
 
-2. (Recomendado) Creá un entorno virtual:
+Quedaron **fuera del backtest** la renta fija cargada manualmente y el ajuste por riesgo país, porque dependen de valores actuales y usarlos para "predecir" el pasado sería mirar el futuro.
 
-   ```bash
-   python -m venv venv
-   source venv/bin/activate      # Windows: venv\Scripts\activate
-   ```
+### La falla detectada
 
-3. Instalá las dependencias:
+Antes de corregir, el modelo proyectaba una volatilidad de hasta **4,8 veces** la real y retornos esperados irreales:
 
-   ```bash
-   pip install -r requirements.txt
-   ```
+| Cartera | Vol. del modelo | Vol. real | Cociente |
+|---|---|---|---|
+| Agresiva | 59,6% | 12,5% | 4,8× |
+| Balanceada | 37,1% | 11,6% | 3,2× |
+| Conservadora | 14,5% | 12,4% | 1,2× |
 
-   > En Linux, si falla la importación de `tkinter`, instalá el paquete de
-   > sistema correspondiente antes de este paso:
-   > `sudo apt install python3-tk`
+La cartera Agresiva llegaba a un retorno esperado de 107,7% contra 15,2% realizado.
 
-4. Ejecutá la aplicación (desde la raíz del proyecto, no desde `core/`):
+### Diagnóstico
 
-   ```bash
-   python app.py
-   ```
+`diagnostico.py` desglosa la volatilidad y el retorno esperado activo por activo. El problema estaba concentrado en un solo activo, **XLE**:
 
-### Dependencias (`requirements.txt`)
+| | Vol. muestral | Vol. GARCH (modelo) | Persistencia (α+β) | Retorno esperado |
+|---|---|---|---|---|
+| XLE | 33,8% | 159,5% | ≈ 1,000 | 292% (9,9% sin la corrección de Jensen) |
 
-```
-customtkinter
-numpy
-pandas
-scipy
-matplotlib
-yfinance
-arch
-openpyxl
-```
+El motor usa la **varianza incondicional** del GARCH, `ω / (1 − α − β)`. Cuando α + β se acerca a 1, el denominador tiende a cero y la varianza se dispara. El control original (`α + β < 1`) no lo evitaba, porque el valor era menor que 1 por una diferencia mínima.
 
-## Uso rápido
+La falla se propagaba en cadena:
 
-1. Ingresá los tickers separados por coma (ej. `SPY, QQQ, GLD`).
-2. Definí capital y horizonte de inversión (en años, admite fracciones —
-   ej. `0.5`).
-3. Elegí el modo de análisis (A, B o C) y completá los campos que
-   correspondan.
-4. Si tu cartera incluye instrumentos de renta fija manual, hacé clic en
-   **"⚙ Configurar Renta Fija"** para ajustar sus parámetros o activar el
-   Modo Estrés.
-5. Presioná **"Iniciar Análisis"**. El resultado aparece en la pestaña
-   "Resultados" (métricas + descomposición por activo) y "Gráfico de Pesos"
-   (torta de asignación).
-6. Exportá el informe con **"Exportar a Excel/PNG"** si lo necesitás.
+1. La volatilidad de XLE quedaba inflada.
+2. La corrección de Jensen (`+0,5·σ²`) inflaba además su retorno esperado.
+3. El optimizador, que busca el mayor retorno por unidad de riesgo, le asignaba el máximo permitido (35%).
+4. Eso contaminaba el retorno y la volatilidad de toda la cartera.
 
-## Metodología (resumen)
+El resto de los activos mostraba una volatilidad GARCH cercana a la muestral.
 
-- **Retorno esperado**: CAPM de un factor
-  ($E[r_i] = r_f + \beta_i(E[r_m]-r_f)$), estimado sobre 5 años de retornos
-  logarítmicos diarios, con corrección de Jensen para convertir el estimador
-  logarítmico a un retorno aritmético comparable con la tasa libre de
-  riesgo, y una prima adicional de riesgo país para tickers argentinos.
-- **Volatilidad**: GARCH(1,1) con innovaciones t-Student, ajustado por
-  máxima verosimilitud, usando la varianza incondicional de largo plazo del
-  proceso ($\omega/(1-\alpha-\beta)$) como estimador de volatilidad anual.
-- **Correlaciones**: históricas (Pearson) entre activos con precio de
-  mercado; correlaciones de estrés asumidas para instrumentos sin serie de
-  precios propia.
-- **Optimización**: SLSQP (`scipy.optimize.minimize`) sobre la matriz de
-  covarianzas resultante, con restricción de pesos que suman 1 y bounds de
-  concentración.
-- **VaR / CVaR**: simulación de Monte Carlo (10.000 escenarios) de
-  Movimiento Browniano Geométrico correlacionado vía descomposición de
-  Cholesky, al horizonte de inversión elegido.
+### Corrección
 
-*(Para una explicación línea por línea de cada fórmula y su justificación,
-ver la guía de estudio incluida en el repo / conversación de desarrollo.)*
-
-## Renta fija manual y Modo Estrés
-
-Los instrumentos sin precio descargable (bonos OTC, FCIs) se definen en
-`core/optimizer.py` dentro del diccionario `RENTA_FIJA_MANUAL`:
+En `core/optimizer.py` se agregó un límite de persistencia:
 
 ```python
-RENTA_FIJA_MANUAL = {
-    'YM42O': {'E_R': 0.085, 'Vol': 0.02},
-    'MGC3O': {'E_R': 0.075, 'Vol': 0.02},
-    'BPY26': {'E_R': 0.120, 'Vol': 0.04},
-    'FCI-LATAM': {'E_R': 0.060, 'Vol': 0.03}
-}
+LIMITE_PERSISTENCIA_GARCH = 0.99
+# Si alpha + beta >= límite (o omega <= 0), se usa la varianza muestral
+# en lugar de omega / (1 - alpha - beta).
 ```
 
-Para agregar un instrumento nuevo, sumá una entrada a este diccionario con
-su retorno esperado (`E_R`) y volatilidad (`Vol`) anuales, como fracción
-decimal. Estos valores se pueden **sobrescribir por sesión** desde el botón
-"⚙ Configurar Renta Fija" de la interfaz, sin tocar el código.
+Se mantiene además el respaldo previo: si el GARCH no converge, también se usa la varianza muestral. El umbral de 0,99 es un criterio práctico: los activos sanos tenían persistencias entre 0,96 y 0,98 y no se ven afectados. No se probó que sea el valor óptimo.
 
-El **Modo Estrés**, disponible en el mismo panel, multiplica la volatilidad
-asumida de estos instrumentos por un factor configurable (default 4x) y
-sube las correlaciones bono-acción / bono-bono hacia valores de crisis —
-útil para ver qué tan sensible es la cartera al supuesto de "bajo riesgo"
-de la renta fija manual, dado que ese supuesto no está validado contra
-ninguna serie histórica real.
+### Resultados después de corregir
 
-## Limitaciones y supuestos conocidos
+**Volatilidad del modelo vs. realizada** (modelo / real):
 
-Este modelo simplifica bastante la realidad. Antes de usarlo para decisiones
-reales, tené en cuenta:
+| Cartera | Corte 2021 | Corte 2023 | Corte 2024 |
+|---|---|---|---|
+| Agresiva | 17,8% / 14,2% | 18,4% / 13,3% | 17,4% / 13,6% |
+| Balanceada | 15,3% / 13,0% | 15,7% / 12,6% | 14,7% / 12,7% |
+| Conservadora | 12,7% / 12,3% | 12,9% / 12,3% | 12,0% / 13,2% |
 
-- **CAPM de un solo factor**: no captura primas de tamaño, valor, momentum
-  ni otros factores conocidos en la literatura (Fama-French y sucesores).
-- **Riesgo de estimación**: el retorno esperado es, por lejos, el input más
-  ruidoso del modelo. La optimización de Markowitz sin ajustes es sensible a
-  ese ruido ("error-maximization" de Michaud); los bounds de concentración
-  mitigan esto parcialmente, pero no lo eliminan.
-- **Renta fija manual sin backtesting real**: el Max Drawdown y el Sortino
-  históricos de estos instrumentos se calculan con un retorno diario
-  constante (no hay serie de precios real), por lo que **subestiman** su
-  riesgo histórico real. El modelo avisa esto explícitamente en el reporte
-  cuando aplica.
-- **Correlaciones de estrés fijas**: los supuestos de correlación para
-  instrumentos sin precio de mercado son juicio de experto, no estimaciones
-  empíricas — revisalos periódicamente.
-- **Sin costos de transacción, slippage ni impuestos**: el retorno neto real
-  de implementar cualquiera de estas carteras será menor al mostrado.
-- **Sin backtesting out-of-sample**: no hay validación de que estas
-  carteras se hubieran comportado bien en períodos fuera de la ventana usada
-  para estimarlas.
+El error de volatilidad queda entre **−9% y +38%** (antes, hasta +380%). El modelo tiende a sobreestimar el riesgo de las carteras con más renta variable y acierta bastante en la conservadora.
 
-## Posibles mejoras
+**VaR 95% (test de Kupiec):**
 
-- Shrinkage del vector de retornos esperados (James-Stein, Black-Litterman).
-- Frontera eficiente resampleada (Michaud) en vez de un único punto óptimo.
-- Serie de precios real (ej. valor de cuota diario vía CAFCI) para los
-  instrumentos de renta fija manual, en vez de un proxy constante.
-- Backtesting walk-forward de las carteras generadas.
-- Costos de transacción y rebalanceo en el cálculo de retorno neto.
+| Cartera | Excesos observados (2021 / 2023 / 2024) | p-valor (2021 / 2023 / 2024) |
+|---|---|---|
+| Conservadora | 4,3% / 4,1% / 5,9% | 0,181 / 0,183 / 0,267 |
+| Agresiva y Balanceada | entre 1,3% y 3,3% | ≤ 0,026 (se rechaza) |
 
-## Licencia
+La Conservadora **aprueba en los tres cortes** (esperado: 5%). La Agresiva y la Balanceada rechazan el test, pero por el lado conservador: tienen menos excesos de los esperados, es decir, el VaR es más ancho de lo necesario.
 
-Este proyecto se distribuye bajo la Licencia MIT.
+**Sharpe realizado:**
+
+| | Corte 2021 | Corte 2023 | Corte 2024 |
+|---|---|---|---|
+| Agresiva | 0,73 | 1,07 | 0,92 |
+| Balanceada | 0,71 | 1,10 | 0,98 |
+| Conservadora | 0,39 | 0,76 | 0,84 |
+| Equiponderada | 0,61 | 0,92 | 0,89 |
+| S&P 500 | 0,35 | 0,75 | 0,55 |
+
+**Walk-forward trimestral** (balanceada, 2019-11 a 2026-11, mismas fechas para los tres):
+
+| | Retorno | Volatilidad | Sharpe | Drawdown máx. |
+|---|---|---|---|---|
+| Walk-forward | 14,5% | 15,8% | 0,60 | −28,1% |
+| Equiponderada | 13,8% | 17,4% | 0,50 | −32,9% |
+| S&P 500 | 12,0% | 20,1% | 0,34 | −33,9% |
+
+### Limitaciones
+
+- **El retorno esperado del CAPM no es un pronóstico confiable.** La diferencia entre el retorno del modelo y el realizado cambia de signo según el período (de +2,2 a −7,6 puntos). El CAPM toma el retorno promedio del mercado en la ventana de entrenamiento, así que sigue al régimen y no lo anticipa.
+- **Los períodos de test se superponen** (el de 2024 está contenido en el de 2023, y este en el de 2021). Los tres cortes no son confirmaciones independientes.
+- **La corrección se diseñó después de ver los resultados** del corte original, por lo que no está validada de forma totalmente independiente.
+- **Universo acotado:** 7 ETFs, y las carteras Agresiva y Balanceada llevan entre 18% y 35% en QQQ, de lo mejor del período.
+- **Sin costos de transacción ni impuestos.**
+- **La ventaja de Sharpe sobre la equiponderada es modesta** y proviene de una sola trayectoria histórica. Los límites por activo (2% a 35%) también actúan como regularización y pueden explicar parte del resultado.
+- **Sobreestimación de volatilidad** en las carteras Agresiva y Balanceada (+16% a +38%). Una hipótesis es un efecto de régimen: la varianza de largo plazo promedia una ventana de 10 años que incluye 2020 y 2022. No está verificada. El error por activo es mixto: se sobreestiman algunos sectores y se subestima el oro.
+- **Renta fija manual y riesgo país:** quedaron sin validar.
+
+### Próximos pasos
+
+- Probar alternativas a la varianza incondicional (pronóstico de varianza del GARCH a un horizonte dado, EWMA de la volatilidad reciente), con un criterio de selección fijado de antemano y evaluadas en cortes y activos no usados para diseñar la corrección.
+- Incorporar costos de transacción.
+- Probar carteras que no dependan de pronosticar retornos (mínima varianza, paridad de riesgo).
+- Ampliar el universo y usar períodos de test independientes.
+
+## Cómo reproducir
+
+Requisitos: `numpy`, `pandas`, `scipy`, `arch`, `yfinance`.
+
+```
+python backtest.py      # backtest, Kupiec y walk-forward
+python diagnostico.py   # desglose por activo
+```
+
+En ambos archivos, los tickers y la fecha de corte se ajustan al final (`TICKERS` y `FECHA_CORTE`). Se requiere conexión a internet para descargar precios.
